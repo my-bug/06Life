@@ -1,0 +1,23 @@
+{
+  "name": "06Life",
+  "application_id": "com.sixcast.receiver",
+  "version_name": "0.2.28",
+  "version_code": 40,
+  "min_sdk": 22,
+  "target_sdk": 28,
+  "carlife_channel": "20022100",
+  "carlife_channel_scope": "public_example_debug",
+  "reference": {
+    "repository": "https://github.com/674809/carlife",
+    "commit": "f9522db31a5244b89a2f3f555b2e0ad882b48674",
+    "archive_sha256": "a9030470d41c3a3553d2e60f197303a8d82bba4714fc27e9a8dc831976ac4e2c"
+  },
+  "kernelsu_lan_module": {
+    "id": "sixlife_lan_guard",
+    "name": "06Life 局域网助手",
+    "version": "0.1.0",
+    "version_code": 1,
+    "supported_fingerprint": "Xiaomi/sagit/sagit:17/CP2A.260605.016/OS4.0.4.0.XPCCNXM:user/release-keys",
+    "backend": "uid_host_allowlist_v1"
+  }
+}

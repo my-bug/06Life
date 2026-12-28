@@ -1,0 +1,10 @@
+{
+  "name": "ffmpeg",
+  "version": "8.0.1",
+  "distribution": "Homebrew ffmpeg 8.0.1_1, macOS arm64",
+  "source": "https://ffmpeg.org/releases/ffmpeg-8.0.1.tar.xz",
+  "distribution_source": "https://github.com/Homebrew/homebrew-core/tree/master/Formula/f/ffmpeg.rb",
+  "sha256": "fcae660f1ae35bdd8f8dec9c8548a8658e49f453e2b1a86732de8ddba93796b7",
+  "checksum_scope": "Installed ffmpeg executable, not source archive or shared libraries",
+  "usage": "Optional desktop test media generator; not linked or packaged into the APK"
+}
