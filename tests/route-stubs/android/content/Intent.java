@@ -5,8 +5,14 @@ public class Intent {
     public String direction;
     public Intent(String action){this.action=action;}
     public String getAction(){return action;}
-    public String getStringExtra(String key){return direction;}
-    public int getIntExtra(String key,int value){return value;}
+    public String call;
+    public int radar=-1;
+    public String getStringExtra(String key){
+        if("CallType".equals(key))return "ECall";
+        if("CallStatus".equals(key))return call;
+        return direction;
+    }
+    public int getIntExtra(String key,int value){return "state".equals(key)?radar:value;}
     public boolean getBooleanExtra(String key,boolean fallback){return fallback;}
     public String pkg;
     public Intent setPackage(String p){pkg=p;return this;}

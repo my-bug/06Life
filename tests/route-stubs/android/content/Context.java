@@ -10,6 +10,9 @@ public class Context {
     public final android.hardware.display.DisplayManager displays=new android.hardware.display.DisplayManager();
     public final SharedPreferences prefs=new SharedPreferences();
     public BroadcastReceiver receiver;
+    public ComponentCallbacks2 callbacks;
+    public void registerComponentCallbacks(ComponentCallbacks2 c){callbacks=c;}
+    public void unregisterComponentCallbacks(ComponentCallbacks2 c){if(c!=callbacks)throw new AssertionError();callbacks=null;}
     public void registerReceiver(BroadcastReceiver b,IntentFilter filter){receiver=b;}
     public void unregisterReceiver(BroadcastReceiver b){receiver=null;}
     public void sendBroadcast(Intent i){}

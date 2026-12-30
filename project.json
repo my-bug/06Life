@@ -1,8 +1,8 @@
 {
   "name": "06Life",
   "application_id": "com.sixcast.receiver",
-  "version_name": "0.2.28",
-  "version_code": 40,
+  "version_name": "0.2.29",
+  "version_code": 41,
   "min_sdk": 22,
   "target_sdk": 28,
   "carlife_channel": "20022100",

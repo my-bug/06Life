@@ -20,7 +20,7 @@ import android.content.res.Resources;
 import java.util.concurrent.*;
 
 /** The E01 owns all gauges. The Android window owns only the backdrop and CarLife overlays. */
-final class E01Instrument implements DisplayManager.DisplayListener,ClusterChannel.Port,ClusterText.Port,E01RouteReadback.Sink {
+final class E01Instrument implements DisplayManager.DisplayListener,ClusterChannel.Port,ClusterText.Port,E01RouteReadback.Sink,E01Output.Sink {
     private static final String ALBUM="com.neusoft.shockwave.audio.AlbumShowBroadcast";
     private static final String DAY_NIGHT="AUTONAVI_STANDARD_BROADCAST_SEND";
     private static final String GESTURE="com.neusoft.alfus.three_finger";
@@ -33,6 +33,10 @@ final class E01Instrument implements DisplayManager.DisplayListener,ClusterChann
     private final E01RouteCard.Log log;
     private final DisplayManager displays;
     private final Handler ui=new Handler(Looper.getMainLooper());
+    private final E01Output output=new E01Output(ui,this);
+    private final E01Priority priority=new E01Priority();
+    private boolean memoryListener,localRebuild;
+    private long rebuildAfter;
     private final ClusterChannel channel=new ClusterChannel(this);
     private final ThreadPoolExecutor images=new ThreadPoolExecutor(1,1,10,TimeUnit.SECONDS,
         new ArrayBlockingQueue<Runnable>(2),r->new Thread(r,"06Life-lake"),new ThreadPoolExecutor.AbortPolicy());
@@ -46,7 +50,8 @@ final class E01Instrument implements DisplayManager.DisplayListener,ClusterChann
     }
     private Runnable pendingArt;
     private volatile boolean powered=true,enabled,ready,withdrawn;
-    private boolean watching,registered,closed,displayAsleep;
+    private boolean watching,registered,closed;
+    private volatile boolean displayAsleep;
     private final E01RouteReadback diagnostic=new E01RouteReadback(ui,this);
     private volatile int drawTicket;
     private volatile long lastSwitch;
@@ -64,6 +69,7 @@ final class E01Instrument implements DisplayManager.DisplayListener,ClusterChann
     // Listener lifetime follows the enabled window, including suspension during a power cycle.
     private void watchAcc(boolean start){
         final ClusterWake ticket=wake;
+        priority.watch(start,()->status("仪表倒车状态读取受限 · 无法确认原车影像状态"));
         card.worker.post(()->{
             try{
                 if(!start){
@@ -105,11 +111,18 @@ final class E01Instrument implements DisplayManager.DisplayListener,ClusterChann
     private void unwatch(){
         if(!registered)return;
         registered=false;app.unregisterReceiver(receiver);watchAcc(false);
+        priority.resetEvents();
+        if(memoryListener){app.unregisterComponentCallbacks(output);memoryListener=false;}
     }
     private final BroadcastReceiver receiver=new BroadcastReceiver(){
         public void onReceive(Context context,Intent intent){
             if(closed||!registered)return;
             String action=intent.getAction();
+            if(E01Priority.RADAR.equals(action)||E01Priority.ECALL.equals(action)){
+                try{priority.event(intent);}catch(RuntimeException malformed){return;}
+                if(priority.busy())channel.cancelExit();
+                return;
+            }
             if(ON.equals(action)){if(wake.on())resumePower();}
             else if(OFF.equals(action)&&powered){
                 wake.off();powered=false;submit(false,null);dismiss();
@@ -123,13 +136,17 @@ final class E01Instrument implements DisplayManager.DisplayListener,ClusterChann
                     else if(state==9&&!isInitialStickyBroadcast())diagnostic.signal(true);
                 }catch(RuntimeException ignored){}
             }else if(ALBUM.equals(action)&&!isInitialStickyBroadcast()){
-                try{if(intent.getBooleanExtra("isShow",false))diagnostic.signal(false);}
-                catch(RuntimeException malformed){}
+                try{
+                    if(intent.getBooleanExtra("isShow",false)&&frameReady()){
+                        status("仪表收到原厂封面显示信号 · "+(checking?"按回读结果处理":"状态核对已关闭"));
+                        diagnostic.signal(false);
+                    }
+                }catch(RuntimeException malformed){}
             }else if(GESTURE.equals(action)&&enabled&&powered&&!isInitialStickyBroadcast()){
                 String direction;
                 try{direction=intent.getStringExtra("direction");}catch(RuntimeException malformed){return;}
                 if("right".equals(direction)&&!withdrawn){
-                    withdrawn=true;diagnostic.reset();
+                    withdrawn=true;diagnostic.reset();output.stop();
                     if(view!=null)view.presented(false);
                     ++drawTicket;
                     ui.removeCallbacks(retry);
@@ -163,9 +180,12 @@ final class E01Instrument implements DisplayManager.DisplayListener,ClusterChann
         return mode==Configuration.UI_MODE_NIGHT_YES?1:mode==Configuration.UI_MODE_NIGHT_NO?0:-1;
     }
     public boolean powered(){return powered;}
-    public boolean frameReady(){return enabled&&powered&&ready&&!withdrawn;}
+    public boolean frameReady(){return enabled&&powered&&ready&&!withdrawn&&!displayAsleep&&!priority.busy();}
     public void confirmedExit(boolean cardEnded){
         if(!frameReady()||view==null||!checking)return;
+        if(!E01Output.visible(view)||output.surface(view)==0){
+            status("仪表回读 · 本地窗口尚不可用，跳过自动切屏");return;
+        }
         status(cardEnded?"仪表回读 · 原车结束导航，恢复卡片与画面":"仪表回读 · 原车关闭显示模式，恢复画面");
         view.invalidate();
         card.worker.post(channel.externalExit(cardEnded));
@@ -184,6 +204,7 @@ final class E01Instrument implements DisplayManager.DisplayListener,ClusterChann
         ui.post(()->{
             if(ticket!=drawTicket||!frameReady()||view==null)return;
             view.invalidate();diagnostic.armed(at);
+            status("仪表切屏后本地检查 · "+output.describe(view));
         });
         text.route(true,true);
     }
@@ -195,7 +216,7 @@ final class E01Instrument implements DisplayManager.DisplayListener,ClusterChann
             if(view!=null)view.color(color);
         }
         if(enabled==value)return;
-        enabled=value;withdrawn=false;manualAfter=0;
+        enabled=value;withdrawn=false;manualAfter=rebuildAfter=0;
         if(!enabled){stop();return;}
         if(!E01Hardware.supported()||displays==null){enabled=false;return;}
         try{
@@ -203,7 +224,11 @@ final class E01Instrument implements DisplayManager.DisplayListener,ClusterChann
                 card.worker.post(text::newSession);
                 IntentFilter filter=new IntentFilter(OFF);filter.addAction(ON);
                 filter.addAction(DAY_NIGHT);filter.addAction(GESTURE);filter.addAction(ALBUM);
-                app.registerReceiver(receiver,filter);registered=true;wake=new ClusterWake();watchAcc(true);
+                filter.addAction(E01Priority.RADAR);filter.addAction(E01Priority.ECALL);
+                app.registerReceiver(receiver,filter);registered=true;
+                try{app.registerComponentCallbacks(output);memoryListener=true;}
+                catch(RuntimeException unavailable){status("仪表内存通知不可用 · 保留堆余量检查");}
+                wake=new ClusterWake();watchAcc(true);
             }
             displays.registerDisplayListener(this,ui);watching=true;
         }catch(RuntimeException err){enabled=false;stop();status("仪表显示服务不可用");return;}
@@ -230,6 +255,8 @@ final class E01Instrument implements DisplayManager.DisplayListener,ClusterChann
                     if(ticket!=load||!enabled)return;
                     pendingArt=null;
                     art=result;
+                    if(request==ClusterTheme.LAKESIDE&&result.loop==null)
+                        status("仪表动画帧包不可用 · 使用湖畔静态背景");
                     if(view!=null)view.theme(result);
                     else show();
                 });
@@ -237,7 +264,7 @@ final class E01Instrument implements DisplayManager.DisplayListener,ClusterChann
                 ui.post(()->{
                     if(ticket!=load||!enabled)return;
                     pendingArt=null;
-                    status(request.label+"背景读取失败");
+                    status(request.label+"背景读取失败 · "+err.getClass().getSimpleName());
                     if(art!=null)theme=art.theme;
                     else if(request!=ClusterTheme.SHANHAI){theme=ClusterTheme.SHANHAI;loadArt();}
                     else enable(false,color,prefs.getInt("cluster_text",0));
@@ -251,6 +278,9 @@ final class E01Instrument implements DisplayManager.DisplayListener,ClusterChann
     }
     void restore(){
         if(!enabled||!powered)return;
+        if(displayAsleep||priority.busy()){
+            status("仪表休眠或原车优先显示中 · 略过恢复请求");return;
+        }
         if(!withdrawn&&now()<manualAfter)return;
         manualAfter=now()+5000;
         withdrawn=false;
@@ -262,7 +292,7 @@ final class E01Instrument implements DisplayManager.DisplayListener,ClusterChann
         if(!window.isShowing()||!matches(window.getDisplay())){lost();return;}
         view.presented(!displayAsleep&&!withdrawn);
         // Repaint the same local window before asking the car to show it again.
-        awaitFrame(window,manual);
+        awaitFrame(window,manual,false);
     }
     private void submit(boolean open,Runnable done){submit(open,done,false);}
     private void submit(boolean open,Runnable done,boolean repair){
@@ -274,20 +304,32 @@ final class E01Instrument implements DisplayManager.DisplayListener,ClusterChann
             command.run();
         });
     }
-    private void awaitFrame(Presentation next,boolean repair){
+    private void firstFrame(Presentation next,int ticket){
+        if(window!=next||ticket!=drawTicket||!enabled||!powered||withdrawn||displayAsleep||ready)return;
+        if(!next.isShowing()||!matches(next.getDisplay())){lost();return;}
+        if(view.getWidth()!=1920||view.getHeight()!=720||!E01Output.visible(view)||output.surface(view)==0){
+            // Re-arm without spinning on a hidden or invalid surface.
+            ui.postDelayed(()->{
+                if(window==next&&ticket==drawTicket&&!ready)view.awaitFrame(()->firstFrame(next,ticket));
+            },250);
+            return;
+        }
+        ready=true;attempts=0;
+        status("仪表副屏首帧 · "+output.describe(view));
+        if(localRebuild)status("仪表本地窗口已恢复 · 保持原有路口与切屏状态");
+        localRebuild=false;
+        output.watch();
+    }
+    private void awaitFrame(Presentation next,boolean repair,boolean local){
         final int ticket=++drawTicket;
         ready=false;
-        view.awaitFrame(()->{
-            if(window!=next||ticket!=drawTicket||!enabled||!powered||withdrawn||ready)return;
-            if(!next.isShowing()||!matches(next.getDisplay())){lost();return;}
-            if(view.getWidth()!=1920||view.getHeight()!=720){lost();return;}
-            ready=true;attempts=0;
-            status("仪表副屏首帧 · 1920×720");
-        });
-        submit(true,null,repair);
+        localRebuild=local;
+        output.attach(view);
+        view.awaitFrame(()->firstFrame(next,ticket));
+        if(!local)submit(true,null,repair);
         ui.postDelayed(()->{
             if(ticket!=drawTicket||window!=next||ready)return;
-            status("仪表首帧等待中 · 当前视图 "+view.getWidth()+"×"+view.getHeight());
+            status("仪表首帧等待中 · "+output.describe(view));
             try{
                 next.getWindow().setLayout(1920,720);
                 view.requestLayout();view.invalidate();
@@ -295,7 +337,7 @@ final class E01Instrument implements DisplayManager.DisplayListener,ClusterChann
         },900);
         ui.postDelayed(()->{
             if(ticket!=drawTicket||window!=next||ready)return;
-            status("仪表副屏首帧超时 · 视图 "+view.getWidth()+"×"+view.getHeight());
+            status("仪表副屏首帧超时 · "+output.describe(view));
             lost();
         },3500);
     }
@@ -313,20 +355,37 @@ final class E01Instrument implements DisplayManager.DisplayListener,ClusterChann
     }
     void shutdown(){
         closed=true;enabled=false;stop();diagnostic.shutdown();images.shutdownNow();
-        unwatch();
+        unwatch();priority.shutdown();
         if(powered)submit(false,card::shutdown);
         else card.worker.post(card::suspendShutdown);
     }
-    private void show(){
+    @Override public void replaceSurface(ShanhaiView owner){
+        if(owner!=view||!frameReady()||lastSwitch==0||now()<rebuildAfter)return;
+        if(window==null||!window.isShowing()||!matches(window.getDisplay()))return;
+        rebuildAfter=now()+60000;
+        status("仪表 Surface 连续失效 · 仅重建本地窗口");
+        channel.cancelExit();
+        dismiss();
+        show(true);
+    }
+    private void show(){show(false);}
+    private void show(boolean local){
         ui.removeCallbacks(retry);
         if(!enabled||!powered||withdrawn||art==null||window!=null)return;
+        String stage="检查副屏";
         try{
             Display display=displays.getDisplay(1);
+            if(display!=null&&display.getState()==Display.STATE_OFF){
+                displayAsleep=true;
+                status("仪表副屏休眠 · 暂缓创建窗口");return;
+            }
+            stage="创建窗口";
             Presentation next=E01ClusterWindow.create(app,display);
             if(next==null){
                 if(attempts==0)status("仪表副屏不匹配 · "+(display==null?"未找到 1 号屏":describe(display)));
-                unavailable();return;
+                if(!local)unavailable();return;
             }
+            displayAsleep=false;
             Window w=next.getWindow();
             w.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN|WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED);
             w.getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_FULLSCREEN|View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
@@ -345,13 +404,21 @@ final class E01Instrument implements DisplayManager.DisplayListener,ClusterChann
             });
             next.setContentView(view);
             next.setOnDismissListener(dialog->{if(window==next)lost();});
+            stage="提交窗口";
             next.show();
             status("仪表窗口已提交 · type="+w.getAttributes().type+" · "+describe(display));
-            awaitFrame(next,false);
+            stage="等待首帧";
+            awaitFrame(next,false,local);
         }catch(RuntimeException|OutOfMemoryError err){
-            status("仪表窗口创建失败 · "+err.getClass().getSimpleName()
-                +(err instanceof WindowManager.BadTokenException||err instanceof SecurityException?" · 请核对窗口权限":""));
-            dismiss();unavailable();
+            String cause=err instanceof OutOfMemoryError?"内存不足":
+                    err instanceof WindowManager.BadTokenException?"窗口令牌或悬浮窗授权被拒":
+                    err instanceof SecurityException?"窗口权限不足":
+                    err instanceof WindowManager.InvalidDisplayException?"目标副屏失效":"窗口异常";
+            status("仪表窗口创建失败 · "+stage+" · "+cause+" · "+err.getClass().getSimpleName()
+                +(view==null?"":" · "+output.describe(view)));
+            dismiss();
+            if(!local)unavailable();
+            else status("仪表本地重建未完成 · 保留路口，等待手动恢复");
         }
     }
     private static String describe(Display d){
@@ -360,11 +427,15 @@ final class E01Instrument implements DisplayManager.DisplayListener,ClusterChann
     }
     private void dismiss(){
         ++drawTicket;ui.removeCallbacks(retry);ready=false;
+        output.stop();localRebuild=false;
         if(view!=null)view.presented(false);
         Presentation old=window;window=null;view=null;
         if(old!=null)try{old.dismiss();}catch(RuntimeException ignored){}
     }
     private void lost(){
+        if(localRebuild){
+            dismiss();status("仪表本地重建未完成 · 保留路口，等待手动恢复");return;
+        }
         status("仪表窗口失效 · 请求释放并等待副屏");
         dismiss();submit(false,null);
         if(enabled&&powered)unavailable();
@@ -377,7 +448,12 @@ final class E01Instrument implements DisplayManager.DisplayListener,ClusterChann
         ui.postDelayed(retry,delay);
         status("等待原车仪表副屏 · 1 / 1920×720 · "+delay+" ms 后重试");
     }
-    public void onDisplayAdded(int id){if(id==1){displayAsleep=false;attempts=0;show();}}
+    public void onDisplayAdded(int id){
+        if(id!=1||!enabled||!powered)return;
+        attempts=0;
+        if(displayAsleep&&window!=null)onDisplayChanged(id);
+        else show();
+    }
     public void onDisplayRemoved(int id){if(id==1&&enabled&&window!=null)lost();}
     public void onDisplayChanged(int id){
         if(id!=1||!enabled||!powered)return;
@@ -385,13 +461,16 @@ final class E01Instrument implements DisplayManager.DisplayListener,ClusterChann
         if(d!=null&&d.getState()==Display.STATE_OFF){
             // Android display state alone does not establish an OEM power-off.
             displayAsleep=true;
+            ++drawTicket;ready=false;
+            output.stop();diagnostic.reset();channel.cancelExit();
+            ui.removeCallbacks(retry);
             if(view!=null)view.presented(false);
             return;
         }
         if(displayAsleep&&matches(d)){
             displayAsleep=false;
             if(view!=null)view.presented(!withdrawn);
-            if(!withdrawn&&(window==null||ready))recover(false);
+            if(!withdrawn)recover(false);
         }else if(window!=null&&!matches(d))lost();
         else if(window==null&&matches(d))show();
     }
@@ -400,7 +479,7 @@ final class E01Instrument implements DisplayManager.DisplayListener,ClusterChann
         if(view!=null)view.media(name,detail,picture);
     }
     void cover(Bitmap picture){media(title,subtitle,picture);}
-    void refresh(){if(view!=null)view.invalidate();}
+    void refresh(){if(view!=null)view.refresh();}
     public boolean send(int op,byte[] body){
         if(!powered)return false;
         try{

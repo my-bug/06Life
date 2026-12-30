@@ -58,7 +58,10 @@ final class LakesideScene implements Runnable {
     private volatile boolean stopped,failed;
     private boolean pending;
     private long origin=-1,due;
-    private int frame,slot=-1,writing;
+    private int frame,slot=-1,writing,stride=1;
+
+    // Advance on the original 24 Hz timeline even while skipping alternate frames.
+    void reduced(boolean reduce){stride=reduce?2:1;}
 
     LakesideScene(View owner,Executor images,Frames frames){
         this.owner=owner;this.images=images;this.frames=frames;
@@ -87,7 +90,7 @@ final class LakesideScene implements Runnable {
         if(stopped||pending||failed)return;
         // Frame zero is already on the poster. Prepare just one future frame after each draw.
         if(origin<0)origin=now;
-        long tick=(now-origin)*FPS/1000+1;
+        long tick=((now-origin)*FPS/1000/stride+1)*stride;
         frame=(int)(tick%COUNT);
         due=origin+(tick*1000+FPS-1)/FPS;
         writing=(slot+1)%slots.length;

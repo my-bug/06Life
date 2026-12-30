@@ -186,6 +186,15 @@ public class ClusterRenderTest {
         if(host.when!=27792)throw new AssertionError("catch-up at "+host.when);
         loop.stop();
         if(host.scheduled!=null)throw new AssertionError("pending animation on exit");
+        loop=new LakesideScene(host,Runnable::run,lake.loop);
+        loop.reduced(true);SystemClock.now=0;
+        for(int step=1;step<=12;step++){
+            loop.draw(c,p,SystemClock.now);
+            if(host.when!=(step*2000L+23)/24)throw new AssertionError("reduced timeline");
+            host.advance();
+        }
+        if(SystemClock.now!=1000)throw new AssertionError("slow motion");
+        loop.stop();
         ArrayDeque<Runnable> queue=new ArrayDeque<>();
         loop=new LakesideScene(host,queue::add,lake.loop);
         loop.draw(c,p,0);loop.draw(c,p,20);
@@ -274,6 +283,17 @@ public class ClusterRenderTest {
         v.presented(false);
         if(v.scheduled!=null)throw new AssertionError("withdrawn frame");
         v.presented(true);render(v,"lakeside-return");
+        v.quality(2);
+        int decoded=BitmapFactory.decoded;
+        render(v,"pressure-still");
+        if(BitmapFactory.decoded!=decoded||v.when!=SystemClock.now+1000)throw new AssertionError("static fallback");
+        v.quality(1);render(v,"pressure-reduced");
+        if(v.when!=SystemClock.now+84)throw new AssertionError("reduced cadence");
+        v.quality(0);
+        v.theme(new ShanhaiView.Art(app,ClusterTheme.PRAIRIE));
+        render(v,"prairie-resume");v.presented(false);
+        if(v.scheduled!=null)throw new AssertionError("withdrawn prairie");
+        v.presented(true);
         playback.reset();v.media("","",null);v.theme(art);
         if(v.scheduled!=null||first[0]!=2)throw new AssertionError("theme changed route");
         diff(idle,render(v,"back-to-lake"),0,0,0,0,0);

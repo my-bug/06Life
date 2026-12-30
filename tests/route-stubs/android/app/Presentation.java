@@ -9,7 +9,12 @@ public class Presentation {
     public android.content.Context getContext(){return new android.content.Context();}
     public Display getDisplay(){return display;}
     public boolean isShowing(){return showing;}
-    public void show(){showing=true;}
+    public static Throwable failure;
+    public void show(){
+        if(failure instanceof RuntimeException)throw (RuntimeException)failure;
+        if(failure instanceof Error)throw (Error)failure;
+        showing=true;
+    }
     public void dismiss(){showing=false;if(listener!=null)listener.onDismiss(this);}
     public void setOnDismissListener(Dismiss l){listener=l;}
     public void setContentView(View v){}

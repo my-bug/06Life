@@ -54,6 +54,39 @@ final class ShanhaiView extends View {
     private PrairieScene scene;
     private LakesideScene dance;
     private boolean presented=true,visible=true;
+    long draws;
+    private long previousDraw=-1,stillAt;
+    private int quality,expected,samples,late;
+    private boolean decoderFault;
+    boolean animating(){return expected>0;}
+    boolean decodeFailed(){return decoderFault||(dance!=null&&dance.failed());}
+    boolean takeLag(){
+        boolean lag=samples>=4&&late*2>=samples;
+        late=samples=0;
+        return lag;
+    }
+    private void resetPacing(){
+        previousDraw=-1;
+        late=samples=expected=0;
+    }
+    void quality(int mode){
+        if(mode==quality)return;
+        quality=mode;
+        resetPacing();
+        if(mode==2){
+            stillAt=SystemClock.elapsedRealtime();
+            decoderFault=false;
+            stopDance();
+        }else if(mode==1&&dance!=null)dance.reduced(true);
+        else if(dance!=null)dance.reduced(false);
+        removeCallbacks(animate);
+        if(presented&&visible)invalidate();
+    }
+    void refresh(){
+        if(!presented||!visible)return;
+        if(quality==0||previousDraw<0||SystemClock.elapsedRealtime()-previousDraw>=(quality==1?65:500))
+            invalidate();
+    }
     private final ClusterPlayback clock;
     private final Executor images;
     private Runnable first;
@@ -83,18 +116,19 @@ final class ShanhaiView extends View {
     }
     void presented(boolean value){
         presented=value;
-        if(!value){stopDance();if(art.theme==ClusterTheme.LAKESIDE)removeCallbacks(animate);}
-        else if(art.theme==ClusterTheme.LAKESIDE)invalidate();
+        if(!value){stopDance();resetPacing();removeCallbacks(animate);}
+        else if(visible)invalidate();
     }
     @Override protected void onWindowVisibilityChanged(int visibility){
         super.onWindowVisibilityChanged(visibility);
         visible=visibility==VISIBLE;
-        if(!visible){stopDance();if(art!=null&&art.theme==ClusterTheme.LAKESIDE)removeCallbacks(animate);}
-        else if(art!=null&&art.theme==ClusterTheme.LAKESIDE)invalidate();
+        if(!visible){stopDance();resetPacing();if(animate!=null)removeCallbacks(animate);}
+        else if(presented&&art!=null)invalidate();
     }
     void theme(Art next){
         stopDance();
         removeCallbacks(animate);
+        resetPacing();decoderFault=false;
         art=next;
         scene=next.theme==ClusterTheme.PRAIRIE?new PrairieScene(next.lake,next.atlas):null;
         Bitmap cover=incoming;
@@ -176,18 +210,27 @@ final class ShanhaiView extends View {
     }
     @Override protected void onDraw(Canvas c){
         long now=SystemClock.elapsedRealtime();
+        if(expected>0&&previousDraw>=0&&now>previousDraw){
+            samples++;
+            if(now-previousDraw>expected*2L)late++;
+        }
+        previousDraw=now;
         c.save();c.scale(getWidth()/2048f,getHeight()/768f);
         boolean lakeside=art.theme==ClusterTheme.LAKESIDE;
         if(lakeside){
             c.drawBitmap(art.lake,null,full,landscape);
-            if(presented&&visible&&art.loop!=null){
-                if(dance==null)dance=new LakesideScene(this,images,art.loop);
+            if(presented&&visible&&quality<2&&art.loop!=null&&!decoderFault&&dance==null){
+                try{dance=new LakesideScene(this,images,art.loop);}
+                catch(OutOfMemoryError exhausted){decoderFault=true;}
+            }
+            if(dance!=null){
+                dance.reduced(quality==1);
                 c.save();c.scale(2048f/1920,768f/720);
                 dance.draw(c,landscape,now);
                 c.restore();
             }
         }else if(scene==null)c.drawBitmap(art.lake,null,full,landscape);
-        else scene.draw(c,clock,now,landscape);
+        else scene.draw(c,clock,quality==2?stillAt:now,landscape);
         if(prepared!=null)c.drawBitmap(prepared,null,card,landscape);
         // Lakeside has the OEM contrast masks baked into both its poster and local tiles.
         if(!lakeside){
@@ -211,6 +254,8 @@ final class ShanhaiView extends View {
                 track(c,pos,duration,1);
                 c.restore();
             }
+        }else if(quality==2){
+            c.save();c.translate(1024,559);track(c,pos,duration,1);c.restore();
         }else if(v>0||pos>=0){
             c.save();c.clipRect(540,226,1487,632);
             c.translate(1024,559);
@@ -218,16 +263,26 @@ final class ShanhaiView extends View {
             c.restore();
         }
         c.restore();
+        draws++;
         // A temporary layout during attachment is not a usable cluster frame.
         if(first!=null&&getWidth()==1920&&getHeight()==720){post(first);first=null;}
         removeCallbacks(animate);
-        if(lakeside){
-            if(presented&&visible&&(dance==null||dance.failed())&&pos>=0)postDelayed(animate,500);
-        }else if(scene!=null)postDelayed(animate,clock.prairie.speed()>0||clock.active(now)?33:55);
-        else if(v>0||clock.active(now)||pos>=0)postDelayed(animate,v>0?30:60);
+        expected=0;
+        if(!presented||!visible)return;
+        if(quality==2){
+            if(pos>=0)postDelayed(animate,1000);
+        }else if(lakeside){
+            if(dance!=null&&!dance.failed())expected=quality==0?42:84;
+            else if(pos>=0)postDelayed(animate,500);
+        }else{
+            if(scene!=null)expected=clock.prairie.speed()>0||clock.active(now)?33:55;
+            else if(v>0||clock.active(now)||pos>=0)expected=v>0?30:60;
+            if(quality==1)expected*=2;
+            if(expected>0)postDelayed(animate,expected);
+        }
     }
     @Override protected void onDetachedFromWindow(){
-        stopDance();
+        stopDance();resetPacing();
         removeCallbacks(animate);incoming=null;first=null;
         super.onDetachedFromWindow();
     }

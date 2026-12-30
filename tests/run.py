@@ -62,6 +62,8 @@ route_sources = sorted((root / 'tests/route-stubs').rglob('*.java'))
 route_sources.append(root / 'src/main/java/com/sixcast/receiver/E01RouteCard.java')
 route_sources.append(root / 'src/main/java/com/sixcast/receiver/E01ClusterWindow.java')
 route_sources.append(root / 'src/main/java/com/sixcast/receiver/E01Instrument.java')
+route_sources.append(root / 'src/main/java/com/sixcast/receiver/E01Output.java')
+route_sources.append(root / 'src/main/java/com/sixcast/receiver/E01Priority.java')
 route_sources.append(root / 'src/main/java/com/sixcast/receiver/E01RouteReadback.java')
 route_sources.append(root / 'src/main/java/com/sixcast/receiver/E01NavigationService.java')
 route_sources.append(root / 'src/main/java/com/sixcast/receiver/E01AmapOutput.java')
@@ -82,6 +84,8 @@ subprocess.run([str(jdk / 'bin/java'), '-cp', f'{route}:{out}',
 
 subprocess.run([str(jdk / 'bin/java'), '-cp', f'{route}:{out}',
                 'com.sixcast.receiver.ClusterLifecycleTest'], check=True, timeout=10)
+subprocess.run([str(jdk / 'bin/java'), '-cp', f'{route}:{out}',
+                'com.sixcast.receiver.OutputTest'], check=True, timeout=10)
 
 subprocess.run([str(jdk / 'bin/java'), '-cp', f'{route}:{out}',
                 'com.sixcast.receiver.ReadbackTest'], check=True, timeout=10)

@@ -10,7 +10,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/my-bug/06Life/releases/tag/v0.2.28"><strong>下载 0.2.28 测试版</strong></a> ·
+  <a href="https://github.com/my-bug/06Life/releases/tag/v0.2.29"><strong>下载 0.2.29 测试版</strong></a> ·
+  <a href="CHANGELOG.md">更新说明</a> ·
   <a href="#快速连接">快速连接</a> ·
   <a href="#仪表主题">仪表主题</a> ·
   <a href="docs/USAGE.md">使用指南</a> ·
